@@ -1,0 +1,53 @@
+#include <SPI.h>
+#include <LoRa.h>
+
+#define NSS   10   // CS
+#define RST   9    // Reset
+#define DIO0  2    // IRQ
+
+void setup() {
+  Serial.begin(9600);
+  LoRa.setPins(NSS, RST, DIO0);
+
+  if (!LoRa.begin(433E6)) {
+    Serial.println("LoRa init failed. Check wiring!");
+    while (1);
+  }
+
+  // Match transmitter sync word
+  LoRa.setSyncWord(0xF3);
+
+  Serial.println("LoRa Receiver Ready");
+}
+
+void loop() {
+  int packetSize = LoRa.parsePacket();
+  if (packetSize) {
+    String message = "";
+    while (LoRa.available()) {
+      message += (char)LoRa.read();
+    }
+
+    Serial.println("Received: " + message);
+
+    // Parse CSV: stage,temp,hum,gas,var
+    int idx1 = message.indexOf(',');
+    int idx2 = message.indexOf(',', idx1+1);
+    int idx3 = message.indexOf(',', idx2+1);
+    int idx4 = message.indexOf(',', idx3+1);
+
+    if (idx1 > 0 && idx2 > 0 && idx3 > 0 && idx4 > 0) {
+      String stageStr = message.substring(0, idx1);
+      String tempStr  = message.substring(idx1+1, idx2);
+      String humStr   = message.substring(idx2+1, idx3);
+      String gasStr   = message.substring(idx3+1, idx4);
+      String varStr   = message.substring(idx4+1);
+
+      Serial.print("Stage: "); Serial.print(stageStr);
+      Serial.print(" | Temp: "); Serial.print(tempStr);
+      Serial.print(" | Hum: "); Serial.print(humStr);
+      Serial.print(" | Gas: "); Serial.print(gasStr);
+      Serial.print(" | Var: "); Serial.println(varStr);
+    }
+  }
+}
