@@ -1,0 +1,177 @@
+#include <SPI.h>
+#include <LoRa.h>
+#include <Wire.h>
+#include <DHT.h>
+#include <math.h>
+
+#define DHTPIN 4
+#define DHTTYPE DHT22
+DHT dht(DHTPIN, DHTTYPE);
+
+#define SDA_PIN 21
+#define SCL_PIN 22
+
+#define BUZZER_PIN 25
+#define BOOT_BUTTON 0
+
+int mq4Pin = 34;
+
+// MPU variables
+float AccX, AccY, AccZ;
+float magnitude;
+
+#define WINDOW_SIZE 10
+float buffer[WINDOW_SIZE];
+int indexBuf = 0;
+
+float variance = 0;
+float threshold = 0.002;
+
+// Timing constants
+#define NO_MOTION_TIME 10000
+#define WARNING_TIME   5000
+
+unsigned long noMotionStart = 0;
+int stage = 2; // 2=Normal, 3=Warning, 4=Alert
+
+// Read MPU6050 accelerometer
+void readMPU() {
+  Wire.beginTransmission(0x68);
+  Wire.write(0x3B);
+  Wire.endTransmission(false);
+  Wire.requestFrom(0x68, 6, true);
+
+  if (Wire.available() == 6) {
+    int16_t x = Wire.read()<<8 | Wire.read();
+    int16_t y = Wire.read()<<8 | Wire.read();
+    int16_t z = Wire.read()<<8 | Wire.read();
+
+    AccX = x / 2048.0;
+    AccY = y / 2048.0;
+    AccZ = z / 2048.0;
+
+    magnitude = sqrt(AccX*AccX + AccY*AccY + AccZ*AccZ);
+  }
+}
+
+float calculateVariance() {
+  float mean = 0;
+  for (int i = 0; i < WINDOW_SIZE; i++) mean += buffer[i];
+  mean /= WINDOW_SIZE;
+
+  float var = 0;
+  for (int i = 0; i < WINDOW_SIZE; i++)
+    var += pow(buffer[i] - mean, 2);
+
+  return var / WINDOW_SIZE;
+}
+
+void sendData(float temp, float hum, int gas) {
+  String data = String(stage) + "," +
+                String(temp, 2) + "," +
+                String(hum, 2) + "," +
+                String(gas) + "," +
+                String(variance, 4);
+
+  LoRa.beginPacket();
+  LoRa.print(data);
+  LoRa.endPacket();
+
+  Serial.println("Sent: " + data);
+}
+
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(BOOT_BUTTON, INPUT_PULLUP);
+
+  dht.begin();
+  Wire.begin(SDA_PIN, SCL_PIN);
+
+  // Wake MPU6050
+  Wire.beginTransmission(0x68);
+  Wire.write(0x6B);
+  Wire.write(0x00);
+  Wire.endTransmission();
+
+  LoRa.setPins(5, 14, 26);
+  if (!LoRa.begin(433E6)) {
+    Serial.println("LoRa init failed!");
+    while (1);
+  }
+
+  Serial.println("Helmet Transmitter Ready");
+}
+
+void loop() {
+  float temp = dht.readTemperature();
+  float hum = dht.readHumidity();
+  int gas = analogRead(mq4Pin);
+
+  readMPU();
+
+  buffer[indexBuf] = magnitude;
+  indexBuf = (indexBuf + 1) % WINDOW_SIZE;
+
+  variance = calculateVariance();
+  bool movement = (variance > threshold);
+
+  // Stage logic
+  if (stage == 2) {
+    digitalWrite(BUZZER_PIN, LOW);
+
+    if (!movement) {
+      if (noMotionStart == 0) noMotionStart = millis();
+
+      if (millis() - noMotionStart > NO_MOTION_TIME) {
+        stage = 3;
+        Serial.println("⚠️ WARNING");
+      }
+    } else {
+      noMotionStart = 0;
+    }
+  }
+
+  if (stage == 3) {
+    unsigned long start = millis();
+
+    while (millis() - start < WARNING_TIME) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      delay(100);
+      digitalWrite(BUZZER_PIN, LOW);
+      delay(200);
+
+      readMPU();
+      variance = calculateVariance();
+      movement = (variance > threshold);
+
+      if (movement) {
+        stage = 2;
+        return;
+      }
+    }
+
+    stage = 4;
+    Serial.println("🚨 ALERT");
+  }
+
+  if (stage == 4) {
+    digitalWrite(BUZZER_PIN, HIGH);
+
+    if (movement) {
+      digitalWrite(BUZZER_PIN, LOW);
+      stage = 2;
+    }
+  }
+
+  sendData(temp, hum, gas);
+
+  Serial.print("Stage: "); Serial.print(stage);
+  Serial.print(" | Temp: "); Serial.print(temp);
+  Serial.print(" | Hum: "); Serial.print(hum);
+  Serial.print(" | Gas: "); Serial.print(gas);
+  Serial.print(" | Var: "); Serial.println(variance);
+
+  delay(2000);
+}
